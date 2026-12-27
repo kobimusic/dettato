@@ -10,7 +10,9 @@
 4. Distinct tracks: a track with less than `absorb_frac` of the song's notes survives only if it is clearly its own instrument;
    otherwise its notes are handed, one by one, to the nearest larger track.
 5. Naming: alpha log p(track head) + (1 - alpha) log (summed note probabilities); the name maximises the expected credit
-   (1 = right instrument, 0.5 = same family). With `merge`, tracks that get the same name are one track.
+   (1 = right instrument, 0.5 = same family). With `merge`, tracks that get the same name are one track. With `allowed`, only
+   those instruments can be chosen; the belief itself is left whole, so a track heard as an electric guitar still counts as
+   half a match for an allowed acoustic guitar.
 """
 from __future__ import annotations
 
@@ -206,9 +208,9 @@ def track_logits(ids, P, notes, th, alpha):
 
 
 def decode(P, notes, th, tau=0.1, tau2=0.4, lam=0.5, min_notes=30, refine=2, alpha=0.5, ec=True, merge=True, absorb=0.3,
-           absorb_frac=0.25):
+           absorb_frac=0.25, allowed=None):
     """P = the song's predictions (Grouper.predict), notes = (onset, offset, pitch) arrays, th = the track head's layers
-    [(W, b)] -> [(instrument index, sorted note ids)]."""
+    [(W, b)]; allowed = the instrument indices a track may be named with (None: all) -> [(instrument index, sorted note ids)]."""
     on, off, pitch = notes
     if len(on) == 0:
         return []
@@ -252,15 +254,16 @@ def decode(P, notes, th, tau=0.1, tau2=0.4, lam=0.5, min_notes=30, refine=2, alp
             inv[inv == t] = big[int(np.argmax(bign @ src_v[t]))]
     if absorb > 0 and absorb_frac > 0:
         inv = absorb_small(inv, emb, on[idx], off[idx], absorb_frac, absorb)
+    names = np.arange(len(CREDIT)) if allowed is None else np.asarray(allowed, np.int64)
     out = {}
     for t in np.unique(inv):
         ids = idx[inv == t]
         z = track_logits(ids, P, notes, th, alpha)
         if ec:
             q = np.exp(z - z.max())
-            k = int(np.argmax(CREDIT @ (q / q.sum())))
+            k = int(names[np.argmax((CREDIT @ (q / q.sum()))[names])])
         else:
-            k = int(np.argmax(z))
+            k = int(names[np.argmax(z[names])])
         if merge and k in out:
             out[k] = np.concatenate([out[k], ids])
         else:

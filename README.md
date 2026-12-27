@@ -89,6 +89,9 @@ dettato song.mp3 other.wav folder/ -o out/
 - Takes any number of files and folders. Folders are searched recursively, and the folder structure is kept under `out/`.
 - Writes `out/<name>.mid` and `out/<name>.json` (the tracks, note counts, the tuning estimate, which drum model ran).
 - Uses the GPU when there is one: CUDA, else Apple silicon's MPS (`--device cpu` to force the CPU).
+- `--instruments piano,electric_bass,drums` says what is in the recording. Tracks are then only named with these instruments, and
+  drums are left out unless listed. A track heard as something else is kept, under the closest name on the list.
+  The names are in `dettato.grouper.INSTRUMENTS`. In Python, pass `instruments=["piano", ...]` to `transcribe`.
 
 ### Python
 

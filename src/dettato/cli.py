@@ -32,6 +32,9 @@ def main(argv=None):
     ap.add_argument("inputs", nargs="+", help="audio files or folders")
     ap.add_argument("-o", "--out", default="dettato_out", help="output folder (default: dettato_out)")
     ap.add_argument("--device", default=None, help="cuda, mps, cpu, cuda:1, ... (default: cuda if available, else mps, else cpu)")
+    ap.add_argument("--instruments", default=None, metavar="NAMES",
+                    help='the instruments in the recordings, separated by commas, e.g. "piano,electric_bass,drums": tracks are only '
+                         "named with these, and drums are left out unless listed (default: any)")
     a = ap.parse_args(argv)
     missing = [p for p in a.inputs if not os.path.exists(p)]
     if missing:                                         # before the models load, so a mistyped path costs nothing
@@ -39,15 +42,21 @@ def main(argv=None):
     songs = gather(a.inputs)
     if not songs:
         sys.exit("no audio files found")
+    from .grouper import parse_instruments
     from .pipeline import Dettato
 
+    if a.instruments is not None:
+        try:
+            parse_instruments(a.instruments)
+        except ValueError as e:
+            sys.exit(f"dettato: --instruments: {e}")
     model = Dettato.from_pretrained(a.device)
     print(f"dettato: {len(songs)} file(s) on {model.device}", flush=True)
     failed = 0
     for name, path in songs:
         t0 = time.time()
         try:
-            res = model.transcribe(path)
+            res = model.transcribe(path, instruments=a.instruments)
         except AudioError as e:                         # its message starts with the path and says why
             failed += 1
             print(f"FAILED {e}", flush=True)

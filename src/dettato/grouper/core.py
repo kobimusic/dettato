@@ -281,7 +281,7 @@ class Grouper:
         return dict(probs=(acc / ws[:, None]).astype(np.float32), emb=emb.astype(np.float32), h=h, wins=wins, W=W)
 
     # ------------------------------------------------------------------ all of it
-    def group(self, audio16k: np.ndarray, notes: np.ndarray, transcriber, tuning=None, run=None):
+    def group(self, audio16k: np.ndarray, notes: np.ndarray, transcriber, tuning=None, run=None, allowed=None):
         """audio16k: the recording (16 kHz mono float32); notes (N, 3): onset s, offset s, MIDI pitch (any order), in the
         recording's time axis; transcriber: a dettato.transcriber.Transcriber (its maps and internal states are features).
 
@@ -290,6 +290,9 @@ class Grouper:
         retuned audio y, and pass ``tuning`` = that ``retune.ratio`` result and ``run`` = (maps, taps) of the sub-average of that
         pass (``features_from_run``). Then ``audio16k`` is y and ``notes`` are on y's time axis; the tracks come back on the
         original axis (times x r) either way.
+
+        ``allowed``: indices into INSTRUMENTS; tracks are only named with these (``instruments.parse_instruments``). No track
+        is dropped, so with a single one the song is one track.
 
         -> (tracks, info). tracks: [{"instrument", "program", "notes": (M, 4) [onset, offset, pitch, velocity 1-127]}], the
         largest first; notes sorted by onset."""
@@ -311,7 +314,7 @@ class Grouper:
         song = _Song(y, meta, feat, fsc)
         on, off, pitch = meta[:, 0].astype(np.float64), meta[:, 1].astype(np.float64), meta[:, 2].round().astype(np.int64)
         conf = np.where(meta[:, 3] > 0.5, meta[:, 5], meta[:, 4])
-        groups = decode(self.predict(song), (on, off, pitch.astype(np.float64)), self.th, **self.params) if len(on) else []
+        groups = decode(self.predict(song), (on, off, pitch.astype(np.float64)), self.th, allowed=allowed, **self.params) if len(on) else []
         tracks = self._tracks(on * r, off * r, pitch, conf, groups)
         info = dict(tuning_cents=round(float(delta), 2), tuning_strength=round(float(strength), 3), retune_cents=round(float(shift), 2),
                     retune_ratio=float(r), duration_s=round(dur, 2), notes_in=len(on),

@@ -7,6 +7,7 @@ from dettato.grouper import INSTRUMENTS, PROGRAM, Grouper
 from dettato.grouper import decode as GD
 from dettato.grouper import retune
 from dettato.grouper.core import assign_slots, song_windows
+from dettato.grouper.instruments import parse_instruments
 
 
 @pytest.fixture(scope="module")
@@ -65,6 +66,42 @@ def test_absorb_small_dissolves_a_stray_track():
     on = np.arange(64, dtype=np.float64)
     out = GD.absorb_small(inv, emb, on, on + 0.5, 0.25, 0.3)
     assert (out == 0).all()
+
+
+def test_parse_instruments():
+    piano, bass = INSTRUMENTS.index("piano"), INSTRUMENTS.index("electric_bass")
+    assert parse_instruments("Electric-Bass, piano,piano") == (sorted([piano, bass]), False)
+    assert parse_instruments(["piano", "Drums"]) == ([piano], True)
+    with pytest.raises(ValueError, match="did you mean acoustic_guitar, electric_guitar"):
+        parse_instruments("guitar")
+    for nothing in ("", "drums"):
+        with pytest.raises(ValueError, match="at least one pitched"):
+            parse_instruments(nothing)
+
+
+def two_tracks(a, b, n=80):
+    """Predictions for two clearly separate tracks of n notes, heard as instruments a and b."""
+    of = np.arange(2 * n) % 2
+    probs = np.full((2 * n, len(INSTRUMENTS)), 0.1 / len(INSTRUMENTS), np.float32)
+    probs[np.arange(2 * n), np.array([INSTRUMENTS.index(a), INSTRUMENTS.index(b)])[of]] += 0.9
+    emb = np.eye(2, dtype=np.float32)[of]
+    on = np.arange(2 * n) * 0.1
+    P = dict(probs=probs, emb=emb, h=None, wins=[(0.0, np.arange(2 * n), emb, probs)], W=24.0)
+    return P, (on, on + 0.1, np.full(2 * n, 60.0))
+
+
+def names(groups):
+    return sorted((INSTRUMENTS[k], len(ids)) for k, ids in groups)
+
+
+def test_decode_names_tracks_only_with_the_allowed_instruments():
+    P, notes = two_tracks("piano", "electric_guitar")
+    assert names(GD.decode(P, notes, None)) == [("electric_guitar", 80), ("piano", 80)]
+    allowed, _ = parse_instruments("piano,acoustic_guitar,flute")
+    assert names(GD.decode(P, notes, None, allowed=allowed)) == [("acoustic_guitar", 80), ("piano", 80)]   # same family
+    assert names(GD.decode(P, notes, None, allowed=allowed, ec=False)) != names(GD.decode(P, notes, None, ec=False))
+    one, _ = parse_instruments("piano")
+    assert names(GD.decode(P, notes, None, allowed=one)) == [("piano", 160)]                              # no note is lost
 
 
 def test_group(stages):

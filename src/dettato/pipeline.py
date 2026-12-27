@@ -18,6 +18,7 @@ import torch
 from . import audio as A
 from .evidence.features import MAX_S_1PASS
 from .grouper import retune
+from .grouper.instruments import DRUMS, INSTRUMENTS, parse_instruments
 
 MIN_END_S = 0.03            # every pitched note lasts at least 30 ms before grouping
 HOST_BUF_AFTER_S = MAX_S_1PASS   # above this length the transcriber's tap buffers (3 float16 arrays of T x 88 x 368, ~10 MB per
@@ -96,7 +97,7 @@ class Dettato:
                    DrumTranscriber.from_pretrained(device), device)
 
     @torch.no_grad()
-    def pitched(self, x, batch: int = 2):
+    def pitched(self, x, batch: int = 2, allowed=None):
         """The pitched part of the pipeline on 16 kHz mono audio x: tuning -> one transcriber pass -> evidence repairer -> grouper.
         -> (repaired notes, transcriber notes, repairer info, tracks, grouper info), all times on x's axis."""
         delta, strength, shift, r = retune.ratio(x)
@@ -111,16 +112,22 @@ class Dettato:
         notes = np.stack([rep["onset"], np.maximum(rep["offset"], rep["onset"] + MIN_END_S), rep["pitch"].astype(np.float64)], 1)
         if str(self.device).startswith("cuda"):
             torch.cuda.empty_cache()
-        groups, ginfo = self.grouper.group(y, notes, self.transcriber, tuning=(delta, strength, shift, r), run=(smaps, sbufs))
+        groups, ginfo = self.grouper.group(y, notes, self.transcriber, tuning=(delta, strength, shift, r), run=(smaps, sbufs),
+                                           allowed=allowed)
         if r != 1.0:                                    # the groups come back on x's axis already; so do these two
             rep, res = ({**d, "onset": d["onset"] * r, "offset": d["offset"] * r} for d in (rep, res))
         return rep, res, rinfo, groups, ginfo
 
     @torch.no_grad()
-    def transcribe(self, source, rate: int | None = None) -> Transcription:
-        """source: a path to an audio file, or a mono float32 array with its sample ``rate``."""
+    def transcribe(self, source, rate: int | None = None, instruments=None) -> Transcription:
+        """source: a path to an audio file, or a mono float32 array with its sample ``rate``.
+
+        instruments: the instruments known to be in the recording, e.g. ["piano", "electric_bass", "drums"] (names in
+        ``dettato.grouper.INSTRUMENTS``, plus "drums"). Tracks are only named with these, and the drum model is skipped when
+        "drums" is not among them. None (the default): any instrument."""
         from .drums import MIN_SOURCE_RATE
 
+        allowed, want_drums = (None, True) if instruments is None else parse_instruments(instruments)
         if isinstance(source, (str, os.PathLike)):
             name, a = str(source), A.load(str(source))
         else:
@@ -128,12 +135,16 @@ class Dettato:
                 raise ValueError("pass the sample rate with an array")
             name, a = "<array>", A.Audio(np.asarray(source, np.float32), int(rate))
         x = a.at(16000)
-        _, _, rinfo, groups, ginfo = self.pitched(x)
+        _, _, rinfo, groups, ginfo = self.pitched(x, allowed=allowed)
         tracks = [Track(g["instrument"].replace("_", " "), int(g["program"]), np.asarray(g["notes"], np.float64)) for g in groups]
         info = {"notes": {"transcribed": rinfo["transcribed"], "dropped": rinfo["dropped"], "inserted": rinfo["inserted"],
                           "grouped": int(sum(len(t.notes) for t in tracks))},
                 "tuning_cents": ginfo.get("tuning_cents")}
-        if a.rate >= MIN_SOURCE_RATE:
+        if allowed is not None:
+            info["instruments"] = [INSTRUMENTS[k] for k in allowed] + ([DRUMS] if want_drums else [])
+        if not want_drums:
+            info["drums"] = "skipped: not among the given instruments"
+        elif a.rate >= MIN_SOURCE_RATE:
             hits = self.drums.transcribe(a.at(44100))
             if hits:
                 d = np.array([[h["onset"], h["offset"], h["pitch"], max(1, min(127, int(round(h["velocity"] * 127))))] for h in hits],
@@ -148,9 +159,10 @@ class Dettato:
 _DEFAULT: dict = {}
 
 
-def transcribe(source, rate: int | None = None, device: str | None = None) -> Transcription:
-    """One-call API: loads the models once per device and transcribes ``source`` (path or array + rate)."""
+def transcribe(source, rate: int | None = None, device: str | None = None, instruments=None) -> Transcription:
+    """One-call API: loads the models once per device and transcribes ``source`` (path or array + rate).
+    ``instruments``: see ``Dettato.transcribe``."""
     device = device or default_device()
     if device not in _DEFAULT:
         _DEFAULT[device] = Dettato.from_pretrained(device)
-    return _DEFAULT[device].transcribe(source, rate)
+    return _DEFAULT[device].transcribe(source, rate, instruments=instruments)

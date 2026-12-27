@@ -7,6 +7,8 @@ instrument, 0.5 for another instrument of a shared family), not the raw probabil
 """
 from __future__ import annotations
 
+import difflib
+
 import numpy as np
 
 _TABLE = [
@@ -88,6 +90,7 @@ _TABLE = [
 
 INSTRUMENTS = [name for name, _, _ in _TABLE]
 PROGRAMS = {name: tuple(progs) for name, progs, _ in _TABLE}
+DRUMS = "drums"          # accepted next to the instrument names: the drum track comes from its own model, not from the grouper
 FAMILIES = {name: tuple(fam) for name, _, fam in _TABLE}
 K = len(INSTRUMENTS)
 PROGRAM = np.array([progs[0] for _, progs, _ in _TABLE], np.int64)      # the GM program a track of each instrument is written with
@@ -100,3 +103,26 @@ def _credit(a, b):
 
 
 CREDIT = np.array([[_credit(a, b) for b in INSTRUMENTS] for a in INSTRUMENTS], np.float64)    # (predicted, true)
+
+
+def parse_instruments(names):
+    """The instruments a recording is known to hold, e.g. ["piano", "Electric Bass", "drums"] or "piano,electric bass,drums"
+    -> (sorted indices into INSTRUMENTS, whether drums are among them). Case, spaces and hyphens do not matter. Raises ValueError
+    for a name that is not in the vocabulary (with the closest ones) and when no pitched instrument is given."""
+    if isinstance(names, str):
+        names = names.split(",")
+    allowed, drums = set(), False
+    for raw in names:
+        name = "_".join(str(raw).lower().replace("-", " ").replace("_", " ").split())
+        if not name:
+            continue
+        if name == DRUMS:
+            drums = True
+        elif name in PROGRAMS:
+            allowed.add(INSTRUMENTS.index(name))
+        else:
+            near = [i for i in INSTRUMENTS if name in i.split("_")] or difflib.get_close_matches(name, INSTRUMENTS + [DRUMS])
+            raise ValueError(f"unknown instrument {str(raw).strip()!r}" + (f" (did you mean {', '.join(near)}?)" if near else ""))
+    if not allowed:
+        raise ValueError("name at least one pitched instrument")
+    return sorted(allowed), drums
